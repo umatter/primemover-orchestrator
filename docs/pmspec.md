@@ -532,7 +532,7 @@ configuration:
 
 ```yaml
 defaults:
-  capture: none                      # every job of the experiment
+  capture: none                      # every job this spec compiles
 crawlers:
   - from_design: true
     name: "bot_{condition}_{replica:02d}"
@@ -548,9 +548,17 @@ crawlers:
 
 - `defaults.capture` applies in fleet specs and runs specs. `session.capture` applies to the
   session, and the same key sits on each `additional_sessions` entry.
+- A runs spec does not inherit the fleet spec's `defaults.capture`. The sessions it appends store
+  everything unless the runs spec sets `capture` itself (its own `defaults.capture`, a session or
+  a step).
 - On a shorthand step, `capture` is a sibling key of the job (`visit` and `wait` take a scalar, so
-  there is no dict to put it in). A full job definition (`type: visitjob`) sets it in `behaviors`.
+  there is no dict to put it in). A full job definition (`type: visitjob`, in a `workflow` or in a
+  session's `jobs:`) sets it in `behaviors`, once; beside `behaviors` it is a compile error. A full
+  job that sets no `capture` in its `behaviors` takes the session and `defaults` levels like any
+  other job.
 - On a `template:` or `repeat:` item `capture` is a compile error. Put it on the steps inside.
+  Under `--lax` it is a warning instead, and the jobs get no behaviour from it (an invalid value
+  stays an error).
 - Accepted values: `none`, `all`, one artifact name, or a non-empty list of distinct artifact
   names. Anything else is a compile error: an empty list, a YAML boolean (`no` and `off` read as
   `false`; write `none`), a comma-separated string (write a list).
@@ -579,6 +587,10 @@ What the runner does with the value:
 - A requested artifact that could not be stored does not change the job's status.
 - A runner without this change ignores `capture` and stores everything, so pmspec and the runner
   need not be deployed in step. The setting takes effect on a runner built with it.
+- The runner also reads a crawler-level `capture` preference (the same values, names joined by
+  commas), for experiments not built with pmspec. A job's own `capture` behaviour always wins over
+  it. pmspec never writes that preference and does not check one written by hand; see
+  `docs/integration-contract.md` §7.2.1.
 
 `orchestrator debug job` reads the manifest the runner writes and labels each artifact; see
 `docs/integration-contract.md` §7.2.1.
@@ -644,7 +656,7 @@ number. (Assignment values, below, keep their CSV types and behave the opposite 
 
 A runs spec may carry `templates`, `data_pools`, `strategy_schemas`, `assign:` (below) and
 `defaults` restricted to session-level keys (`timezone`, `timezone_utc_offset`, `captcha_mode`,
-`typing_mode`, `selection_type`, `active`). It refuses, as **errors** rather than drops:
+`typing_mode`, `selection_type`, `active`, `capture`). It refuses, as **errors** rather than drops:
 
 | construct | why |
 |---|---|
@@ -654,6 +666,10 @@ A runs spec may carry `templates`, `data_pools`, `strategy_schemas`, `assign:` (
 | `updates:` outside `preferences`, or a non-scalar value | only `preferences.<name>` may be updated |
 | a crawler name the base lock does not have | one error per name, judged on the name that would upload |
 | `runs_for:` naming a runs lock, or a file it cannot read | a runs lock is bound to one base; chaining them would make "which fleet was this bot randomized into" unanswerable |
+
+A runs spec does not inherit the fleet spec's `defaults.capture`: the sessions it appends store
+everything unless the runs spec sets `capture` itself, so a study that stores less sets it in every
+runs spec too (see "What each job stores").
 
 **The seed.** `design:` is refused, so `design.seed` has nowhere to live: a runs spec declares
 `seed: N` at its root, or takes `--seed N`, and the flag wins. The base lock's seed is **never**

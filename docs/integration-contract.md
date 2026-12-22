@@ -789,13 +789,18 @@ if no level had set anything: the profile default, no manifest, one WARN log lin
 fall through to the next level and it does not mean `all`. The runner never stores less than was
 asked.
 
+A `capture` behaviour row that is present with a null value (which is how the API delivers an
+empty string) is unreadable in the same way, and does not fall through. An inactive `capture`
+behaviour row is treated as absent, the same as an inactive `capture` preference.
+
 An explicit `har` (or `all`) beats the `compact` profile, but a HAR is recorded only where this
 runner can record one for this job: the recorder is on, `har.recording.enabled` is true and the job
 type is not in `har.recording.excludeJobTypes`.
 
 **Always stored, whatever the setting:** `_proxy_location_`, `_job_warnings_`, the manifest, the
-`static-captcha` object, and a lambda job's `lambda-jobdata` object. The last holds the page the
-decision was made on, so a `lambda_select` job with `capture: none` still stores that page once.
+`static-captcha` object, any other job-type-specific writer (`SelectionWriter`), and a lambda job's
+`lambda-jobdata` object. The last holds the page the decision was made on, so a `lambda_select` job
+with `capture: none` still stores that page once.
 `none` still writes a `static-jobdata` archive (location, manifest, warnings): every job keeps one
 archive object and one `reports` row. Everything except the HAR is still read from the browser and
 dropped at write time, so the dead-browser and challenge-page checks are unchanged. A requested
@@ -827,6 +832,9 @@ has the archive it always had.
 | present | in `unavailable` | `not recorded by this runner for this job` |
 | present | in `requested`, not in `unavailable`, not in `stored` | `requested, missing` |
 | present | in `stored` | `stored` |
+
+Where an artifact matches more than one row, `stored` wins, then `not requested`, then
+`not recorded by this runner for this job`, then `requested, missing`.
 
 `orchestrator debug job` prints these labels when a manifest is present. A job without a manifest
 is read exactly as before. An unreachable store is still missing evidence, not evidence that

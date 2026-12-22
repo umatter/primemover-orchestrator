@@ -1,6 +1,7 @@
 # Job-level capture setting: what each job stores
 
-**Date:** 2026-12-21 · **Status:** design approved 2026-12-22, not yet implemented
+**Date:** 2026-12-21 · **Status:** design approved 2026-12-22; implemented on the branch
+`feat/job-capture-setting` in both repositories, not yet deployed
 **Repos touched:** `primemover_runner` (the behaviour), `primemover-orchestrator` (pmspec, the
 job-data readers, docs). No `primemover_api` change is expected (§8). The GUI is out of scope.
 Builds on the per-crawler `capture_profile` from runner PR #98 and orchestrator PR #84, which stay
@@ -131,6 +132,11 @@ next level, because falling through from a garbled job value to a crawler's `non
 less than someone meant to; and it does not resolve to `all`, because that would bring the HAR
 back on a `compact` crawler for a typo. pmspec rejects such values at compile time, so this only
 guards hand-made input.
+
+Two decisions made during implementation: a `capture` behaviour row that is present with a null
+value (which is how the API delivers an empty string) is unreadable, like any other value that
+cannot be read, and does not fall through. An **inactive** `capture` behaviour row is treated as
+absent, the same as an inactive `capture` preference.
 
 An explicit value beats the profile: `all`, or a list naming `har`, asks for a HAR on a `compact`
 crawler too. It does not beat the box. A HAR is recorded only where this runner can record one for

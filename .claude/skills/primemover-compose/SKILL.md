@@ -119,7 +119,7 @@ type**. Common ones:
 | `scrollbylengthjob` | `length` | |
 | `handlealertjob` | `action` | `accept` or `dismiss` |
 
-Any job type also accepts an optional `capture` behaviour (`none`, `all`, or names such as `html,screenshot`) choosing what the job stores; see `docs/pmspec.md` "What each job stores".
+Any job type also accepts an optional `capture` behaviour (`none`, `all`, or names such as `html,screenshot`) choosing what the job stores; see `docs/pmspec.md` "What each job stores". The `pm_` tools take the wire string, names joined by commas (`value: "html,screenshot"`); pmspec YAML takes a list (`capture: [html, screenshot]`), and a comma-joined string there is a compile error.
 
 ### Step 5 — Verify, then (optionally) activate
 `get_queue(run_id)` to read the composed run back and show the user. A new run is created
