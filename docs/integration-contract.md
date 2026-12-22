@@ -769,10 +769,14 @@ Normative for the API, the runner and the readers. Design:
 **The setting.** A job behaviour named `capture`, value a string: `none`, `all`, or artifact names
 joined by commas in lower case (`html,screenshot`). Names: `html`, `screenshot`, `har`, `cookies`,
 `storage` (local and session storage together). The runner reads it case-insensitively and ignores
-surrounding whitespace. The API treats it as any other behaviour: name and value, no list of
-allowed names. A crawler may carry the same string as an active `capture` configuration
+surrounding whitespace. The upload path validates a behaviour by shape only (`name`,
+`description`, `active`, `value`; `ExperimentUploadRequest`, checked 2026-12-22), with no list of
+allowed names per job type, so `capture` needs no API change there. No other API path was checked.
+A crawler may carry the same string as an active `capture` configuration
 preference. `capture` chooses what a job stores; the `capture_profile` preference (`full` or
-`compact`) chooses how.
+`compact`) chooses how: PNG or JPEG screenshot, session storage in full or as a pointer, and
+whether the page source is also written as a separate `page-finalsource` object (`full` only; the
+`html` artifact writes that object only when the profile is `full`).
 
 **Resolution in the runner.** For each job the first of these that is present decides:
 

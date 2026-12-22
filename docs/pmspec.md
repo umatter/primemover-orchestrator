@@ -515,9 +515,11 @@ Two settings govern it, and they answer different questions:
 
 - `capture` chooses **what** a job stores: nothing, everything, or a subset of `html`,
   `screenshot`, `har`, `cookies`, `storage`.
-- `capture_profile` chooses **how** it is stored: `full` or `compact` (JPEG screenshot,
-  session-storage pointers, the separate page-source object). It is a crawler preference and is
-  written as before:
+- `capture_profile` chooses **how** it is stored, as `full` or `compact`. The profile decides
+  three things: a PNG (`full`) or JPEG (`compact`) screenshot; session storage always in full
+  (`full`) or as a pointer when unchanged (`compact`); and whether the page source is also written
+  as a separate `page-finalsource` object (`full` only). Under `compact` the page source is stored
+  once, inside the job archive. It is a crawler preference and is written as before:
 
 ```yaml
 configuration:
@@ -566,6 +568,8 @@ What the runner does with the value:
   once.
 - `none` still writes a small archive (location, manifest, warnings), so every job keeps one
   archive object.
+- `html` stores the page source in the job archive; the separate `page-finalsource` object is
+  written only when `html` is stored and the profile is `full`.
 - `har` means the HAR where this runner records one for this kind of job. An explicit `har` or
   `all` beats the `compact` profile, but not a box whose recorder is off or a job type the runner
   excludes from HAR recording.
