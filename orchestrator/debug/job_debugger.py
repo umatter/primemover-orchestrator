@@ -624,10 +624,10 @@ class JobDebugger:
         if lambda_zips:
             artifacts.lambda_zip = lambda_zips[0]
 
-        # Capture manifest (only present when the capture setting was used)
-        manifests = sorted(job_dir.glob("*_capture_*.json"))
-        own = [m for m in manifests if m.name.endswith(f"_capture_{job_id}.json")]
-        for path in own or manifests:
+        # Capture manifest (only present when the capture setting was used). Only
+        # one named for this job: a manifest for any other id is not this job's.
+        own = sorted(job_dir.glob(f"*_capture_{job_id}.json"))
+        for path in own:
             try:
                 artifacts.capture = parse_capture_manifest(path.read_bytes())
             except OSError:
@@ -667,6 +667,14 @@ class JobDebugger:
 
         job_dir = self.jobdata_cache / str(job_id)
         job_dir.mkdir(parents=True, exist_ok=True)
+
+        # The cache is keyed by job id alone, and ids repeat across stacks (a dev
+        # stack after `db reset`). A manifest left by an earlier archive would
+        # label this job's artifacts, and "not requested" for a job that never
+        # used the setting is the one claim a reader must not make. The archive
+        # unpacked below writes this job's manifest again if it has one.
+        for stale in job_dir.glob("*_capture_*.json"):
+            stale.unlink(missing_ok=True)
 
         for obj in objects:
             try:

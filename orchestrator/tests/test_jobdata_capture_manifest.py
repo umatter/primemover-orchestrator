@@ -50,6 +50,26 @@ def _manifest_zip(manifest=MANIFEST, job=JOB) -> bytes:
     )
 
 
+def _damaged_manifest_zip(damage: str) -> bytes:
+    """A ZIP whose manifest member cannot be read: a broken deflate stream, or
+    flagged encrypted."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(f"20261222-1000_capture_{JOB}.json", json.dumps(MANIFEST).encode() * 20)
+    raw = bytearray(buf.getvalue())
+    assert raw[:4] == b"PK\x03\x04"
+    central = raw.index(b"PK\x01\x02")
+    if damage == "deflate":
+        name_len = int.from_bytes(raw[26:28], "little")
+        extra_len = int.from_bytes(raw[28:30], "little")
+        start = 30 + name_len + extra_len
+        raw[start : start + 8] = b"\xff" * 8  # BTYPE 11: an invalid deflate block
+    else:
+        raw[6] |= 0x01  # local header: general purpose flag, bit 0 = encrypted
+        raw[central + 8] |= 0x01  # central directory entry: the same flag
+    return bytes(raw)
+
+
 class FakeS3Client:
     def __init__(self, objects):
         self.objects = objects
@@ -66,6 +86,12 @@ def _store(objects) -> JobDataStore:
     return JobDataStore(
         "https://s3.qamelab.org", "primemoverrunner", "k", "s", client=FakeS3Client(objects)
     )
+
+
+def test_artifact_list_matches_pmspec():
+    from pmspec.spec.capture import ARTIFACTS
+
+    assert CAPTURE_ARTIFACTS == ARTIFACTS
 
 
 class TestLabels:
@@ -128,6 +154,12 @@ class TestParseAndRead:
         m = read_capture_manifest(_manifest_zip())
         assert m is not None and m.stored == ("html",)
 
+    @pytest.mark.parametrize("damage", ["deflate", "encrypted"])
+    def test_damaged_member_is_none_and_logged(self, damage, caplog):
+        with caplog.at_level(logging.WARNING):
+            assert read_capture_manifest(_damaged_manifest_zip(damage)) is None
+        assert any(r.levelno == logging.WARNING for r in caplog.records)
+
     def test_lookalike_entries_are_not_the_manifest(self):
         archive = _zip(
             {
@@ -165,6 +197,32 @@ class TestDebugger:
         art = debugger._find_artifacts(JOB)
         assert art.capture is None
         assert art.to_dict()["capture"] is None
+
+    def test_a_manifest_named_for_another_job_is_not_used(self, debugger):
+        debugger.jobdata_store = _store(
+            {
+                f"reports/static-jobdata-visitjob-NULL-{JOB}": _zip(
+                    {
+                        f"20261222-1000_page_finalsource_{JOB}.html": b"<html/>",
+                        "x_capture_999.json": json.dumps(MANIFEST).encode(),
+                        f"y_capture_1{JOB}.json": json.dumps(MANIFEST).encode(),
+                    }
+                )
+            }
+        )
+        assert debugger._find_artifacts(JOB).capture is None
+
+    def test_a_stale_cached_manifest_is_not_used(self, debugger):
+        # Same job id, another stack (or a dev stack after `db reset`): the cache
+        # directory is keyed by job id alone.
+        key = f"reports/static-jobdata-visitjob-NULL-{JOB}"
+        debugger.jobdata_store = _store({key: _manifest_zip()})
+        assert debugger._find_artifacts(JOB).capture is not None
+        debugger.jobdata_store = _store(
+            {key: _zip({f"20261222-1100_page_finalsource_{JOB}.html": b"<html/>"})}
+        )
+        assert debugger._find_artifacts(JOB).capture is None
+        assert not list((debugger.jobdata_cache / str(JOB)).glob("*_capture_*.json"))
 
     def test_prefers_the_manifest_named_for_this_job(self, debugger):
         other = dict(MANIFEST, source="crawler")

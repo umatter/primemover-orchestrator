@@ -34,6 +34,7 @@ import json
 import logging
 import re
 import zipfile
+import zlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -122,7 +123,12 @@ def parse_capture_manifest(raw: bytes | str) -> CaptureManifest | None:
 
 
 def read_capture_manifest(archive: bytes) -> CaptureManifest | None:
-    """The manifest of a static-jobdata ZIP, or None (no manifest is the normal case)."""
+    """The manifest of a static-jobdata ZIP, or None (no manifest is the normal case).
+
+    A ZIP or a member that cannot be read is None and one WARNING, like an unreadable
+    manifest: a broken deflate stream raises ``zlib.error``, a member flagged encrypted
+    ``RuntimeError``, an unsupported compression method ``NotImplementedError``.
+    """
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as zf:
             for name in zf.namelist():
@@ -130,6 +136,8 @@ def read_capture_manifest(archive: bytes) -> CaptureManifest | None:
                     return parse_capture_manifest(zf.read(name))
     except zipfile.BadZipFile:
         logger.warning("job data is not a zip; no capture manifest read")
+    except (zlib.error, RuntimeError, NotImplementedError, EOFError, OSError) as exc:
+        logger.warning("capture manifest could not be read from the job data (%s); ignored", exc)
     return None
 
 

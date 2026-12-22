@@ -400,6 +400,8 @@ class SpecParser:
         else:
             # Hand-written full jobs: canonicalise a capture they already carry.
             for job in expanded["jobs"]:
+                if isinstance(job, dict):
+                    self._report_sibling_capture(job)
                 if isinstance(job, dict) and job.get("behaviors"):
                     self._canonicalise_capture(job)
 
@@ -476,6 +478,21 @@ class SpecParser:
         if not isinstance(item, dict):
             self.warnings.append(f"Skipping invalid workflow item: {item}")
             return []
+
+        # `capture` on a template/repeat item reaches no job. SpecValidator says
+        # so with a full path; this is for the paths that run no validator (MCP
+        # convert_spec_to_json, SpecConverter.convert_from_yaml), and is off
+        # under compile for the same reason as the unknown-item report below.
+        if (
+            self.report_unknown_items
+            and CAPTURE_BEHAVIOR in item
+            and ("repeat" in item or "template" in item)
+        ):
+            self.drops.report(
+                "crawler[?].capture",
+                "capture is not read on a template/repeat item",
+                "put capture on the steps inside the template or repeat",
+            )
 
         # Check for repeat block
         if "repeat" in item:
@@ -944,6 +961,7 @@ class SpecParser:
 
     def _normalize_job(self, job: dict[str, Any], defaults: dict[str, Any]) -> dict[str, Any]:
         """Normalize a full job definition."""
+        self._report_sibling_capture(job)
         normalized = copy.deepcopy(job)
 
         if "name" not in normalized:
@@ -961,6 +979,19 @@ class SpecParser:
         self._canonicalise_capture(normalized)
 
         return normalized
+
+    def _report_sibling_capture(self, job: dict[str, Any]) -> None:
+        """A `capture` key beside a full job's `behaviors` reaches no behaviour.
+
+        Reported only where no validator ran first (see ``report_unknown_items``):
+        SpecValidator reports the same key with its full path.
+        """
+        if self.report_unknown_items and CAPTURE_BEHAVIOR in job:
+            self.drops.report(
+                f"job '{job.get('name', '?')}'.capture",
+                "key not read by a job definition",
+                "set capture inside the job's behaviors",
+            )
 
     def _canonicalise_capture(self, job: dict[str, Any]) -> None:
         """Rewrite a full job's own `capture` behaviour (dict or list form) in place."""

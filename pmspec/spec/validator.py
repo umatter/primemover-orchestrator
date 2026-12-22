@@ -877,13 +877,26 @@ class SpecValidator:
         - a workflow item's job-shorthand key and its stray sibling keys --
           ``_validate_workflow_item``.
 
+        - a ``capture`` value (the schema's ``properties``/``capture``, in
+          ``defaults``, a session and a workflow item) --
+          ``_validate_capture``, which runs on each of those wherever the key
+          is written (on a workflow item whether or not the item reads it).
+          The schema's enum is exact, while ``canonical_capture`` ignores case
+          and surrounding space, so the schema would refuse ``None`` and
+          ``[HTML]``, which compile, and would add a second, vaguer message
+          beside the validator's for a genuinely bad value. The one exception
+          is an item inside a ``jobs:`` list beside anything but ``repeat:``,
+          which this validator never walks; the schema's error for it is kept
+          (``_capture_walked_by_validator``).
+
         Surfacing the same violation again here too, as a hard error
         jsonschema has no concept of ``--lax`` for, would make a spec whose
         only problem is a lax-downgraded drop still fail ``--lax``
         validation. So ``additionalProperties`` errors are filtered out
-        below; every other kind of schema violation (required/type/enum/
-        pattern/...) is not covered by those checks and is still reported as
-        before.
+        below, and so are errors located under the schema's
+        ``properties``/``capture``; every other kind of schema violation
+        (required/type/enum/pattern/...) is not covered by those checks and
+        is still reported as before.
 
         ``design.factors.<name>``'s own keys (the ``factor`` definition, from
         `_KEYS_FACTOR`) are covered the same way: `_validate_design` reports
@@ -898,7 +911,13 @@ class SpecValidator:
         try:
             validator = jsonschema.Draft7Validator(self.schema)
             relevant = (
-                e for e in validator.iter_errors(spec) if e.validator != "additionalProperties"
+                e
+                for e in validator.iter_errors(spec)
+                if e.validator != "additionalProperties"
+                and not (
+                    _under_capture_schema(e.absolute_schema_path)
+                    and _capture_walked_by_validator(spec, e.absolute_path)
+                )
             )
             best = jsonschema.exceptions.best_match(relevant)
             if best is not None:
@@ -1206,6 +1225,38 @@ class SpecValidator:
         except ValueError as exc:
             errors.append(f"{path}: {exc}")
 
+    def _validate_job_behaviors_capture(
+        self, behaviors: Any, prefix: str, errors: list[str]
+    ) -> None:
+        """A full job's own `capture` behaviour, in either form, has a valid value.
+
+        Shared by full jobs in a workflow and hand-written `session.jobs` /
+        `queues[].jobs`. In the list form one job may name `capture` once: the
+        converter would emit every entry, and the runner would read only one.
+        """
+        if isinstance(behaviors, dict):
+            if CAPTURE_BEHAVIOR in behaviors:
+                self._validate_capture(
+                    behaviors[CAPTURE_BEHAVIOR], f"{prefix}.behaviors.capture", errors
+                )
+            return
+        if not isinstance(behaviors, list):
+            return
+        entries = [
+            k
+            for k, entry in enumerate(behaviors)
+            if isinstance(entry, dict) and entry.get("name") == CAPTURE_BEHAVIOR
+        ]
+        if len(entries) > 1:
+            errors.append(
+                f"{prefix}.behaviors: more than one behaviour named capture "
+                f"(entries {', '.join(str(k) for k in entries)}); keep one"
+            )
+        for k in entries:
+            self._validate_capture(
+                behaviors[k].get("value"), f"{prefix}.behaviors[{k}].capture", errors
+            )
+
     def _validate_session(
         self,
         session: dict[str, Any],
@@ -1238,6 +1289,25 @@ class SpecValidator:
         workflow = session.get("workflow", [])
         for i, item in enumerate(workflow):
             self._validate_workflow_item(item, f"{prefix}.workflow[{i}]", errors, warnings, spec)
+
+        # Hand-written full jobs. Only `capture` is checked on them: the parser
+        # copies these items as they are, so a sibling `capture` would reach no
+        # behaviour. Other stray keys here are not reported (they never were,
+        # and reporting them now would fail specs that compile today).
+        jobs = session.get("jobs")
+        if isinstance(jobs, list):
+            for i, job in enumerate(jobs):
+                if not isinstance(job, dict):
+                    continue
+                job_prefix = f"{prefix}.jobs[{i}]"
+                if CAPTURE_BEHAVIOR in job:
+                    self._validate_capture(job[CAPTURE_BEHAVIOR], f"{job_prefix}.capture", errors)
+                    self.drops.report(
+                        f"{job_prefix}.capture",
+                        "key not read by a job definition",
+                        "set capture inside the job's behaviors",
+                    )
+                self._validate_job_behaviors_capture(job.get("behaviors"), job_prefix, errors)
 
     def _validate_wait_range(self, value: dict[str, Any], prefix: str, errors: list[str]) -> None:
         """`wait: {min, max}`: two durations, in order.
@@ -1307,6 +1377,12 @@ class SpecValidator:
         if not isinstance(item, dict):
             errors.append(f"{prefix}: workflow item must be an object")
             return
+
+        # A `capture` value is checked on every kind of item, read or not: an
+        # invalid value is an error and never a drop, and this is the check
+        # `_validate_schema` relies on when it skips the schema's own report.
+        if CAPTURE_BEHAVIOR in item:
+            self._validate_capture(item[CAPTURE_BEHAVIOR], f"{prefix}.capture", errors)
 
         # A template/repeat item: the parser reads exactly these four keys and
         # nothing else, so `weight: 0.7` beside `template: t` is silently ignored.
@@ -1406,22 +1482,11 @@ class SpecValidator:
         if JobRegistry.is_api_type(item.get("type")):
             for key in item:
                 if key not in self._FULL_JOB_KEYS:
-                    self.drops.report(
-                        f"{prefix}.{key}",
-                        "key not read by a job definition",
-                        "a full job has only type, name, description, active and behaviors",
-                    )
-            behaviors = item.get("behaviors")
-            if isinstance(behaviors, dict) and CAPTURE_BEHAVIOR in behaviors:
-                self._validate_capture(
-                    behaviors[CAPTURE_BEHAVIOR], f"{prefix}.behaviors.capture", errors
-                )
-            elif isinstance(behaviors, list):
-                for k, entry in enumerate(behaviors):
-                    if isinstance(entry, dict) and entry.get("name") == CAPTURE_BEHAVIOR:
-                        self._validate_capture(
-                            entry.get("value"), f"{prefix}.behaviors[{k}].capture", errors
-                        )
+                    hint = "a full job has only type, name, description, active and behaviors"
+                    if key == CAPTURE_BEHAVIOR:
+                        hint += "; set capture inside behaviors"
+                    self.drops.report(f"{prefix}.{key}", "key not read by a job definition", hint)
+            self._validate_job_behaviors_capture(item.get("behaviors"), prefix, errors)
             return
 
         # Validate job types
@@ -1464,8 +1529,6 @@ class SpecValidator:
         # item they too are unread.
         if matched_types:
             used = matched_types[0]
-            if CAPTURE_BEHAVIOR in item:
-                self._validate_capture(item[CAPTURE_BEHAVIOR], f"{prefix}.capture", errors)
             for key in item:
                 if key != used and key != CAPTURE_BEHAVIOR:
                     self.drops.report(
@@ -1572,6 +1635,16 @@ class SpecValidator:
         """
         strategy = value.get("strategy")
         treatment = value.get("treatment")
+
+        # The parser copies every treatment key into a job behaviour of the same
+        # name, with or without a strategy, so `treatment: {capture: ...}` would
+        # become an unchecked `capture` behaviour that also stops the session
+        # and defaults levels from applying.
+        if isinstance(treatment, dict) and CAPTURE_BEHAVIOR in treatment:
+            errors.append(
+                f"{prefix}.lambda_select.treatment.capture: capture is a job setting, not a "
+                "treatment key; write it as a sibling key of the step"
+            )
 
         if not strategy:
             if isinstance(treatment, dict) and treatment:
@@ -1735,10 +1808,11 @@ class SpecValidator:
             return
         for key in value:
             if key not in allowed:
+                hint = f"{job_type} reads only: {', '.join(sorted(allowed))}"
+                if key == CAPTURE_BEHAVIOR:
+                    hint += f"; capture is a sibling key of the step, not an option of {job_type}"
                 self.drops.report(
-                    f"{prefix}.{job_type}.{key}",
-                    "unknown option; the runner never sees it",
-                    f"{job_type} reads only: {', '.join(sorted(allowed))}",
+                    f"{prefix}.{job_type}.{key}", "unknown option; the runner never sees it", hint
                 )
 
     def _validate_job_shorthand(
@@ -1837,6 +1911,40 @@ class SpecValidator:
         numbered pipeline and its callers stay stable.
         """
         return [], []
+
+
+def _under_capture_schema(schema_path: Any) -> bool:
+    """True when a schema error sits under a ``properties``/``capture`` schema.
+
+    Keyed on the schema location, not the instance path, so a template or a
+    pool *named* ``capture`` is unaffected.
+    """
+    parts = list(schema_path)
+    return any(
+        parts[k] == "properties" and parts[k + 1] == CAPTURE_BEHAVIOR for k in range(len(parts) - 1)
+    )
+
+
+def _capture_walked_by_validator(spec: Any, instance_path: Any) -> bool:
+    """Whether `_validate_capture` runs on the value at *instance_path*.
+
+    `_validate_workflow_item` descends into a nested ``jobs:`` list only on a
+    ``repeat:`` item. A ``jobs:`` beside a template reference or a shorthand is
+    never walked, so a capture value inside it is checked by nothing but the
+    schema, and the schema's error must not be skipped.
+    """
+    node = spec
+    parts = list(instance_path)
+    for k, part in enumerate(parts):
+        is_template_name = k == 1 and parts[0] == "templates"
+        if part == "jobs" and not is_template_name and isinstance(node, dict):
+            if "repeat" not in node:
+                return False
+        try:
+            node = node[part]
+        except (KeyError, IndexError, TypeError):
+            return False
+    return True
 
 
 def validate_spec(spec: dict[str, Any]) -> ValidationResult:

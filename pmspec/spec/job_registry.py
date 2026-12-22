@@ -34,7 +34,8 @@ class JobTypeSchema:
 CAPTURE_BEHAVIOR = BEHAVIOR
 CAPTURE_DESCRIPTION = (
     "Which artifacts this job stores: none, all, or a list of "
-    f"{', '.join(ARTIFACTS)}. Overrides the session and experiment defaults."
+    f"{', '.join(ARTIFACTS)} (pmspec: a sibling `capture:` key of the step; on the wire: "
+    "names joined by commas). Overrides the session and experiment defaults."
 )
 
 
