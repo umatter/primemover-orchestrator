@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from .assign import ASSIGN_SELECTS
+from .capture import ARTIFACTS
 from .distributions import DistributionFactory
 from .job_registry import JobRegistry
 from .validator import SpecValidator
@@ -43,6 +44,27 @@ _PROXY_TYPES = ["http", "brightdata", "oxylabs"]
 
 _BROWSER_TYPES = ["mlx", "chrome", "firefox"]
 _CAPTCHA_MODES = ["never", "always", "ondemand"]
+
+
+def _capture_fragment(where: str) -> dict[str, Any]:
+    """`capture`: which artifacts a job stores (see pmspec/spec/capture.py)."""
+    return {
+        "description": (
+            f"Which artifacts {where} stores: none, all, one artifact name, or a list of "
+            f"{', '.join(ARTIFACTS)}. A step overrides its session, which overrides defaults."
+        ),
+        "oneOf": [
+            {"enum": ["none", "all", *ARTIFACTS]},
+            {
+                "type": "array",
+                "items": {"enum": list(ARTIFACTS)},
+                "minItems": 1,
+                "uniqueItems": True,
+            },
+        ],
+    }
+
+
 _SELECTION_TYPES = ["XPATH", "CSS", "ID", "NAME"]
 
 # The runner's enum constants, verified against primemover_runner's
@@ -291,6 +313,7 @@ def build_schema() -> dict[str, Any]:
             "enum": _CAPTCHA_MODES,
             "default": "never",
         },
+        "capture": _capture_fragment("a job"),
         "proxy_type": {
             "type": "string",
             "description": "Default proxy type",
@@ -388,6 +411,7 @@ def build_schema() -> dict[str, Any]:
             ),
             "examples": ["now", "+5m", "+1h", "+1d", "2025-02-01T10:00:00Z"],
         },
+        "capture": _capture_fragment("this session's jobs"),
         "timezone": {"type": "string", "description": "Session timezone"},
         "timezone_utc_offset": {"type": "string", "description": "UTC offset"},
         "active": {
@@ -916,6 +940,7 @@ def build_schema() -> dict[str, Any]:
                     ],
                     "description": "Select single URL element",
                 },
+                "capture": _capture_fragment("this step"),
                 "template": {"type": "string", "description": "Template name to expand"},
                 "with": {"type": "object", "description": "Variables to pass to the template"},
                 "repeat": {

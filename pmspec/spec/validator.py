@@ -24,6 +24,8 @@ except ImportError:
     HAS_JSONSCHEMA = False
 
 from .assign import ASSIGN_KEYS, ASSIGN_SELECTS
+from .capture import BEHAVIOR as CAPTURE_BEHAVIOR
+from .capture import canonical_capture
 from .draws import is_draw, is_valid_name, select_error
 from .drops import Drops
 from .job_registry import JobRegistry
@@ -226,6 +228,7 @@ class SpecValidator:
             "typing_mode",
             "selection_type",
             "active",
+            "capture",
         }
     )
     # Root blocks a runs spec refuses outright, with why.
@@ -256,6 +259,7 @@ class SpecValidator:
             "active",
             "workflow",
             "jobs",
+            "capture",
         }
     )
     _KEYS_PROXY: frozenset[str] = frozenset(
@@ -304,6 +308,7 @@ class SpecValidator:
             "selection_type",
             "active",
             "proxy",
+            "capture",
         }
     )
     _KEYS_DESIGN: frozenset[str] = frozenset(
@@ -467,6 +472,11 @@ class SpecValidator:
         # 3b. Runs-spec refusals (a construct that belongs to the fleet spec)
         if self.runs:
             errors.extend(self._validate_runs(spec))
+
+        # 3c. The experiment-wide capture default
+        defaults = spec.get("defaults")
+        if isinstance(defaults, dict) and "capture" in defaults:
+            self._validate_capture(defaults["capture"], "defaults.capture", errors)
 
         # 4. Crawler validation
         crawler_errors, crawler_warnings = self._validate_crawlers(spec)
@@ -1188,6 +1198,14 @@ class SpecValidator:
                     f"'{pool}' (columns: {columns})"
                 )
 
+    @staticmethod
+    def _validate_capture(value: Any, path: str, errors: list[str]) -> None:
+        """A capture value is invalid or it is not: an error, never a drop."""
+        try:
+            canonical_capture(value)
+        except ValueError as exc:
+            errors.append(f"{path}: {exc}")
+
     def _validate_session(
         self,
         session: dict[str, Any],
@@ -1212,6 +1230,9 @@ class SpecValidator:
                     f"{prefix}: invalid start time format '{start}'. "
                     "Use 'now', relative offset (+5m, +1h, +1d), or ISO 8601 timestamp"
                 )
+
+        if "capture" in session:
+            self._validate_capture(session["capture"], f"{prefix}.capture", errors)
 
         # Validate workflow
         workflow = session.get("workflow", [])
@@ -1291,7 +1312,13 @@ class SpecValidator:
         # nothing else, so `weight: 0.7` beside `template: t` is silently ignored.
         if "template" in item or "repeat" in item:
             for key in item:
-                if key not in self._TEMPLATE_ITEM_KEYS:
+                if key == CAPTURE_BEHAVIOR:
+                    self.drops.report(
+                        f"{prefix}.{key}",
+                        "capture is not read on a template/repeat item",
+                        "put capture on the steps inside the template or repeat",
+                    )
+                elif key not in self._TEMPLATE_ITEM_KEYS:
                     self.drops.report(
                         f"{prefix}.{key}",
                         "unknown key on a template/repeat item",
@@ -1384,6 +1411,17 @@ class SpecValidator:
                         "key not read by a job definition",
                         "a full job has only type, name, description, active and behaviors",
                     )
+            behaviors = item.get("behaviors")
+            if isinstance(behaviors, dict) and CAPTURE_BEHAVIOR in behaviors:
+                self._validate_capture(
+                    behaviors[CAPTURE_BEHAVIOR], f"{prefix}.behaviors.capture", errors
+                )
+            elif isinstance(behaviors, list):
+                for k, entry in enumerate(behaviors):
+                    if isinstance(entry, dict) and entry.get("name") == CAPTURE_BEHAVIOR:
+                        self._validate_capture(
+                            entry.get("value"), f"{prefix}.behaviors[{k}].capture", errors
+                        )
             return
 
         # Validate job types
@@ -1426,8 +1464,10 @@ class SpecValidator:
         # item they too are unread.
         if matched_types:
             used = matched_types[0]
+            if CAPTURE_BEHAVIOR in item:
+                self._validate_capture(item[CAPTURE_BEHAVIOR], f"{prefix}.capture", errors)
             for key in item:
-                if key != used:
+                if key != used and key != CAPTURE_BEHAVIOR:
                     self.drops.report(
                         f"{prefix}.{key}",
                         f"ignored: only the first job shorthand ('{used}') is used",

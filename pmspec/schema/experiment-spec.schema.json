@@ -142,6 +142,36 @@
           ],
           "default": "never"
         },
+        "capture": {
+          "description": "Which artifacts a job stores: none, all, one artifact name, or a list of html, screenshot, har, cookies, storage. A step overrides its session, which overrides defaults.",
+          "oneOf": [
+            {
+              "enum": [
+                "none",
+                "all",
+                "html",
+                "screenshot",
+                "har",
+                "cookies",
+                "storage"
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "html",
+                  "screenshot",
+                  "har",
+                  "cookies",
+                  "storage"
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          ]
+        },
         "location": {
           "type": "string",
           "description": "Default location code",
@@ -676,6 +706,36 @@
           "type": "boolean",
           "description": "Whether the session is active",
           "default": true
+        },
+        "capture": {
+          "description": "Which artifacts this session's jobs stores: none, all, one artifact name, or a list of html, screenshot, har, cookies, storage. A step overrides its session, which overrides defaults.",
+          "oneOf": [
+            {
+              "enum": [
+                "none",
+                "all",
+                "html",
+                "screenshot",
+                "har",
+                "cookies",
+                "storage"
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "html",
+                  "screenshot",
+                  "har",
+                  "cookies",
+                  "storage"
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          ]
         },
         "description": {
           "type": "string",
@@ -1350,6 +1410,36 @@
             }
           ],
           "description": "Select single URL element"
+        },
+        "capture": {
+          "description": "Which artifacts this step stores: none, all, one artifact name, or a list of html, screenshot, har, cookies, storage. A step overrides its session, which overrides defaults.",
+          "oneOf": [
+            {
+              "enum": [
+                "none",
+                "all",
+                "html",
+                "screenshot",
+                "har",
+                "cookies",
+                "storage"
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "html",
+                  "screenshot",
+                  "har",
+                  "cookies",
+                  "storage"
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          ]
         },
         "template": {
           "type": "string",
