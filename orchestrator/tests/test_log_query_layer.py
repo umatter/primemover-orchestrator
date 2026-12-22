@@ -815,7 +815,8 @@ def promtail_config() -> dict:
 
 
 def _scrape(config: dict, job_name: str) -> dict:
-    return next(s for s in config["scrape_configs"] if s["job_name"] == job_name)
+    scrape: dict = next(s for s in config["scrape_configs"] if s["job_name"] == job_name)
+    return scrape
 
 
 def _level_templates(scrape: dict) -> list[str]:
