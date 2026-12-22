@@ -189,3 +189,249 @@ def test_every_job_type_lists_a_capture_behaviour(name):
 
 def test_capture_behaviour_added_once_per_schema():
     assert all(sum(b.name == BEHAVIOR for b in s.behaviors) == 1 for s in JobRegistry.list_all())
+
+
+# --- compile: three levels -> one per-job behaviour -------------------------------------------
+
+from pathlib import Path  # noqa: E402
+
+from pmspec.lock.build import compile_spec  # noqa: E402
+from pmspec.lock.io import dump_lock, load_lock, validate_lock_dict  # noqa: E402
+from pmspec.spec.parser import SpecParser  # noqa: E402
+
+
+def _compiled(text: str):
+    parsed = SpecParser().parse(text)
+    assert parsed.errors == [], parsed.errors
+    return parsed.crawlers
+
+
+def _caps(queue: dict) -> list:
+    out = []
+    for job in queue["jobs"]:
+        b = job["behaviors"]
+        if isinstance(b, dict):  # a hand-written job keeps its dict; the converter lists it
+            vals = [b["capture"]] if "capture" in b else []
+        else:
+            vals = [x["value"] for x in b if x["name"] == "capture"]
+        assert len(vals) <= 1
+        out.append(vals[0] if vals else None)
+    return out
+
+
+def test_step_wins_over_session_over_defaults():
+    text = """
+version: "1.0"
+experiment: {name: T}
+defaults: {capture: none}
+crawlers:
+  - name: bot
+    session:
+      capture: [html]
+      workflow:
+        - visit: https://a.example
+        - {visit: "https://b.example", capture: [screenshot, html]}
+        - {wait: 5s, capture: all}
+"""
+    q = _compiled(text)[0]["queues"][0]
+    assert _caps(q) == ["html", "html,screenshot", "all"]
+    assert q["jobs"][1]["behaviors"][-1]["name"] == "capture"
+    assert q["jobs"][1]["behaviors"][-1] == {
+        "name": "capture",
+        "value": "html,screenshot",
+        "description": "",
+        "active": True,
+    }
+
+
+def test_defaults_reach_every_job():
+    text = """
+version: "1.0"
+experiment: {name: T}
+defaults: {capture: none}
+crawlers:
+  - name: a
+    session:
+      workflow: [{visit: "https://a.example"}, {wait: 1s}]
+  - name: b
+    session:
+      workflow: [{visit: "https://a.example"}]
+    additional_sessions:
+      - workflow: [{visit: "https://c.example"}, {wait: 1s}]
+"""
+    for c in _compiled(text):
+        for q in c["queues"]:
+            assert set(_caps(q)) == {"none"}
+
+
+def test_additional_session_has_its_own_default():
+    text = """
+version: "1.0"
+experiment: {name: T}
+crawlers:
+  - name: a
+    session:
+      capture: all
+      workflow: [{visit: "https://a.example"}]
+    additional_sessions:
+      - capture: none
+        workflow: [{visit: "https://c.example"}]
+"""
+    q = _compiled(text)[0]["queues"]
+    assert _caps(q[0]) == ["all"] and _caps(q[1]) == ["none"]
+
+
+def test_template_and_repeat_steps():
+    text = """
+version: "1.0"
+experiment: {name: T}
+templates:
+  t:
+    - {visit: "https://t.example", capture: [har]}
+    - wait: 1s
+crawlers:
+  - name: a
+    session:
+      capture: none
+      workflow:
+        - template: t
+        - repeat: 2
+          jobs:
+            - {visit: "https://r.example", capture: [cookies]}
+            - wait: 1s
+"""
+    q = _compiled(text)[0]["queues"][0]
+    assert _caps(q) == ["har", "none", "cookies", "none", "cookies", "none"]
+
+
+def test_full_job_forms():
+    text = """
+version: "1.0"
+experiment: {name: T}
+crawlers:
+  - name: a
+    session:
+      capture: none
+      workflow:
+        - type: visitjob
+          behaviors: {url: "https://a.example", capture: [cookies, html]}
+        - type: visitjob
+          behaviors: {url: "https://b.example"}
+        - type: visitjob
+          behaviors:
+            - {name: url, value: "https://c.example", description: "", active: true}
+            - {name: capture, value: [storage, har], description: "", active: true}
+"""
+    q = _compiled(text)[0]["queues"][0]
+    assert _caps(q) == ["html,cookies", "none", "har,storage"]
+
+
+def test_hand_written_jobs_list_is_canonicalised():
+    text = """
+version: "1.0"
+experiment: {name: T}
+crawlers:
+  - name: a
+    session:
+      capture: none
+      jobs:
+        - type: visitjob
+          behaviors: {url: "https://a.example", capture: [cookies, html]}
+        - type: visitjob
+          behaviors: {url: "https://b.example"}
+"""
+    q = _compiled(text)[0]["queues"][0]
+    assert _caps(q) == ["html,cookies", "none"]
+
+
+def test_session_key_does_not_leak():
+    text = """
+version: "1.0"
+experiment: {name: T}
+defaults: {capture: none}
+crawlers:
+  - name: a
+    session:
+      capture: all
+      workflow: [{visit: "https://a.example"}]
+"""
+    assert "capture" not in _compiled(text)[0]["queues"][0]
+
+
+def test_unused_emits_nothing():
+    examples = sorted((Path(__file__).resolve().parents[1] / "examples").glob("*.yaml"))
+    assert examples
+    for path in examples:
+        parsed = SpecParser(base_dir=path.parent).parse(path.read_text())
+        for c in parsed.crawlers:
+            for q in c.get("queues", []):
+                for job in q["jobs"]:
+                    names = [b["name"] for b in job.get("behaviors") or []]
+                    assert "capture" not in names, path.name
+
+
+def test_bad_value_reaches_errors_not_an_exception():
+    text = """
+version: "1.0"
+experiment: {name: T}
+crawlers:
+  - name: a
+    session:
+      workflow: [{visit: "https://a.example", capture: "html,screenshot"}]
+"""
+    parsed = SpecParser().parse(text)
+    assert any("comma" in e for e in parsed.errors)
+
+
+def test_runs_spec(tmp_path):
+    from pmspec.tests.test_lock_runs import FLEET_SPEC
+
+    (tmp_path / "fleet.yaml").write_text(FLEET_SPEC)
+    fleet = compile_spec(
+        FLEET_SPEC, base_dir=tmp_path, spec_path="fleet.yaml", seed=7, generator="test"
+    )
+    assert fleet.lock is not None, fleet.errors
+    (tmp_path / "fleet.lock.yaml").write_text(dump_lock(fleet.lock))
+    runs = """
+version: "1.0"
+runs_for: fleet.lock.yaml
+defaults: {capture: [html]}
+crawlers:
+  - from_base: true
+    name: "{base.name}"
+    session:
+      start: "2026-10-01T10:00:00"
+      workflow:
+        - visit: https://example.com/day1
+        - {wait: 5s, capture: none}
+"""
+    result = compile_spec(runs, base_dir=tmp_path, spec_path="day.yaml", seed=11)
+    assert result.lock is not None, result.errors
+    text = dump_lock(result.lock)
+    assert "name: capture" in text and "value: html" in text and "value: none" in text
+
+
+def test_lock_roundtrip(tmp_path):
+    text = """
+version: "1.0"
+experiment: {name: T}
+defaults: {capture: none}
+crawlers:
+  - name: a
+    session:
+      start: "+5m"
+      capture: [html]
+      workflow:
+        - visit: https://a.example
+        - {wait: 5s, capture: [screenshot, har]}
+        - {type: visitjob, behaviors: {url: "https://b.example", capture: all}}
+"""
+    (tmp_path / "spec.yaml").write_text(text)
+    result = compile_spec(text, base_dir=tmp_path, spec_path="spec.yaml", seed=3)
+    assert result.lock is not None, result.errors
+    dumped = dump_lock(result.lock)
+    assert validate_lock_dict(__import__("yaml").safe_load(dumped)) == []
+    again = load_lock(dumped)
+    assert dump_lock(again) == dumped
+    assert "value: html,screenshot" not in dumped  # screenshot,har -> "screenshot,har"
+    assert "screenshot,har" in dumped

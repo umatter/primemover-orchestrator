@@ -21,6 +21,8 @@ from typing import Any
 
 import yaml
 
+from .capture import BEHAVIOR as CAPTURE_BEHAVIOR
+from .capture import canonical_capture
 from .data_pools import DataPoolManager
 from .draws import is_draw, make_token, select_error
 from .drops import Drops
@@ -358,6 +360,12 @@ class SpecParser:
         """
         expanded = copy.deepcopy(session)
 
+        # `capture` is a compile-time setting, never a queue field: session value,
+        # else the experiment default, lands on each job that sets none itself.
+        capture = expanded.pop("capture", None)
+        if capture is None:
+            capture = defaults.get("capture")
+
         # Apply timezone defaults
         if "timezone" not in expanded:
             expanded["timezone"] = defaults.get("timezone", "America/Chicago")
@@ -389,6 +397,29 @@ class SpecParser:
             expanded["jobs"] = self._expand_workflow(workflow, defaults, templates)
         elif "jobs" not in expanded:
             expanded["jobs"] = []
+        else:
+            # Hand-written full jobs: canonicalise a capture they already carry.
+            for job in expanded["jobs"]:
+                if isinstance(job, dict) and job.get("behaviors"):
+                    self._canonicalise_capture(job)
+
+        if capture is not None:
+            where = f"session '{expanded.get('name', 'Session')}'"
+            for job in expanded["jobs"]:
+                if not isinstance(job, dict):
+                    continue
+                behaviors = job.get("behaviors")
+                if isinstance(behaviors, dict):
+                    if CAPTURE_BEHAVIOR in behaviors:
+                        continue
+                elif any(
+                    isinstance(b, dict) and b.get("name") == CAPTURE_BEHAVIOR
+                    for b in behaviors or []
+                ):
+                    continue
+                if isinstance(behaviors, dict):
+                    job["behaviors"] = self._make_behaviors(behaviors)
+                self._set_capture(job, capture, where)
 
         # Ensure required fields
         if "name" not in expanded:
@@ -729,7 +760,23 @@ class SpecParser:
                     }
                 )
 
+        if "capture" in item:
+            self._set_capture(job, item["capture"], f"step '{job_type}'")
+
         return job
+
+    def _set_capture(self, job: dict[str, Any], value: Any, where: str) -> None:
+        """Put the canonical `capture` behaviour on a job, replacing any it carries."""
+        try:
+            canonical = canonical_capture(value)
+        except ValueError as e:
+            self.errors.append(f"{where}: {e}")
+            return
+        behaviors = [b for b in job.get("behaviors") or [] if b.get("name") != CAPTURE_BEHAVIOR]
+        behaviors.append(
+            {"name": CAPTURE_BEHAVIOR, "value": canonical, "description": "", "active": True}
+        )
+        job["behaviors"] = behaviors
 
     def _expand_repeat(
         self, item: dict[str, Any], defaults: dict[str, Any], templates: dict[str, Any]
@@ -910,7 +957,30 @@ class SpecParser:
         if "behaviors" in normalized and isinstance(normalized["behaviors"], dict):
             normalized["behaviors"] = self._make_behaviors(normalized["behaviors"])
 
+        # A capture behaviour (either form) is rewritten to its canonical value.
+        self._canonicalise_capture(normalized)
+
         return normalized
+
+    def _canonicalise_capture(self, job: dict[str, Any]) -> None:
+        """Rewrite a full job's own `capture` behaviour (dict or list form) in place."""
+        behaviors = job.get("behaviors")
+        entries: list[Any] = []
+        if isinstance(behaviors, dict):
+            if CAPTURE_BEHAVIOR in behaviors:
+                try:
+                    behaviors[CAPTURE_BEHAVIOR] = canonical_capture(behaviors[CAPTURE_BEHAVIOR])
+                except ValueError as e:
+                    self.errors.append(f"job '{job.get('name', '?')}': {e}")
+            return
+        for b in behaviors or []:
+            if isinstance(b, dict) and b.get("name") == CAPTURE_BEHAVIOR:
+                entries.append(b)
+        for b in entries:
+            try:
+                b["value"] = canonical_capture(b.get("value"))
+            except ValueError as e:
+                self.errors.append(f"job '{job.get('name', '?')}': {e}")
 
     def _make_behaviors(self, behavior_dict: dict[str, Any]) -> list[dict[str, Any]]:
         """Convert behavior dict to API format list."""
