@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from orchestrator import status as status_contract
+from orchestrator.logs.jobdata_s3 import CaptureManifest, parse_capture_manifest
 
 from .har_parser import HARParser, HARSummary
 
@@ -298,10 +299,13 @@ class Artifacts:
     har_file: Path | None = None
     screenshot_files: list[Path] = field(default_factory=list)
     lambda_zip: Path | None = None
+    # The runner's capture manifest, when the setting was in force for this job.
+    capture: CaptureManifest | None = None
 
     def to_dict(self) -> dict:
         """Convert to dictionary for serialization."""
         return {
+            "capture": self.capture.to_dict() if self.capture else None,
             "job_dir": str(self.job_dir) if self.job_dir else None,
             "har_file": str(self.har_file) if self.har_file else None,
             "screenshot_files": [str(p) for p in self.screenshot_files],
@@ -619,6 +623,17 @@ class JobDebugger:
         lambda_zips = list(job_dir.glob("*lambda*.zip"))
         if lambda_zips:
             artifacts.lambda_zip = lambda_zips[0]
+
+        # Capture manifest (only present when the capture setting was used)
+        manifests = sorted(job_dir.glob("*_capture_*.json"))
+        own = [m for m in manifests if m.name.endswith(f"_capture_{job_id}.json")]
+        for path in own or manifests:
+            try:
+                artifacts.capture = parse_capture_manifest(path.read_bytes())
+            except OSError:
+                continue
+            if artifacts.capture is not None:
+                break
 
         return artifacts
 

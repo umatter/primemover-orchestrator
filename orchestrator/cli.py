@@ -4261,6 +4261,12 @@ def _print_debug_report(report, verbose: bool = False) -> None:
             if verbose:
                 for ss in art.screenshot_files[:3]:
                     console.print(f"    - {ss}")
+        if art.capture:
+            console.print(
+                f"  [dim]Capture ({art.capture.source}, {art.capture.profile} profile):[/dim]"
+            )
+            for name, label in art.capture.labels().items():
+                console.print(f"    {name}: {label}")
         console.print()
 
     # Summary.
