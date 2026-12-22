@@ -119,6 +119,8 @@ type**. Common ones:
 | `scrollbylengthjob` | `length` | |
 | `handlealertjob` | `action` | `accept` or `dismiss` |
 
+Any job type also accepts an optional `capture` behaviour (`none`, `all`, or names such as `html,screenshot`) choosing what the job stores; see `docs/pmspec.md` "What each job stores".
+
 ### Step 5 — Verify, then (optionally) activate
 `get_queue(run_id)` to read the composed run back and show the user. A new run is created
 **inactive** (`active=0`). Only when the user says to run it, `pm_activate_run(run_id)` (dry-run →

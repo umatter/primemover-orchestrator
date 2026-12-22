@@ -508,6 +508,77 @@ session. It requires a `session` to add to (an error otherwise) and cannot be co
 bare `queues:` list on the same crawler. Each entry is checked exactly like `session` itself
 (unknown keys, missing start time, …).
 
+### What each job stores
+
+After every job the runner stores an archive: page source, screenshot, HAR, cookies and storage.
+Two settings govern it, and they answer different questions:
+
+- `capture` chooses **what** a job stores: nothing, everything, or a subset of `html`,
+  `screenshot`, `har`, `cookies`, `storage`.
+- `capture_profile` chooses **how** it is stored: `full` or `compact` (JPEG screenshot,
+  session-storage pointers, the separate page-source object). It is a crawler preference and is
+  written as before:
+
+```yaml
+configuration:
+  preferences:
+    - {name: capture_profile, value: compact}
+```
+
+`capture` can be set at three levels, and the innermost wins (step, then session, then
+`defaults`):
+
+```yaml
+defaults:
+  capture: none                      # every job of the experiment
+crawlers:
+  - from_design: true
+    name: "bot_{condition}_{replica:02d}"
+    session:
+      capture: [html]                # every job of this session
+      workflow:
+        - visit: https://www.bing.com
+        - type: {selector: "#q", text: "{term}", submit: true}
+          capture: [html, screenshot]    # this job
+        - wait: 30s
+          capture: none
+```
+
+- `defaults.capture` applies in fleet specs and runs specs. `session.capture` applies to the
+  session, and the same key sits on each `additional_sessions` entry.
+- On a shorthand step, `capture` is a sibling key of the job (`visit` and `wait` take a scalar, so
+  there is no dict to put it in). A full job definition (`type: visitjob`) sets it in `behaviors`.
+- On a `template:` or `repeat:` item `capture` is a compile error. Put it on the steps inside.
+- Accepted values: `none`, `all`, one artifact name, or a non-empty list of distinct artifact
+  names. Anything else is a compile error: an empty list, a YAML boolean (`no` and `off` read as
+  `false`; write `none`), a comma-separated string (write a list).
+
+pmspec resolves the levels at compile time and writes the result as a `capture` behaviour on each
+job, names in the order `html, screenshot, har, cookies, storage`. A job for which no level sets
+anything gets no behaviour, so a spec that does not use `capture` compiles to the same lock as
+before.
+
+What the runner does with the value:
+
+- **Always stored, whatever the setting:** the proxy-location entry, the job warnings, the
+  manifest, the captcha record, and a `lambda_select` job's decision payload. That payload includes
+  the page the decision was made on, so `capture: none` on a select job still stores that page
+  once.
+- `none` still writes a small archive (location, manifest, warnings), so every job keeps one
+  archive object.
+- `har` means the HAR where this runner records one for this kind of job. An explicit `har` or
+  `all` beats the `compact` profile, but not a box whose recorder is off or a job type the runner
+  excludes from HAR recording.
+- Everything except the HAR is still read from the browser and only dropped when the archive is
+  written. The saving is storage, not job time, and the dead-browser and challenge-page checks are
+  unaffected.
+- A requested artifact that could not be stored does not change the job's status.
+- A runner without this change ignores `capture` and stores everything, so pmspec and the runner
+  need not be deployed in step. The setting takes effect on a runner built with it.
+
+`orchestrator debug job` reads the manifest the runner writes and labels each artifact; see
+`docs/integration-contract.md` §7.2.1.
+
 ### Longitudinal studies: fleet lock + runs locks
 
 A study that gives its bots a fresh session every day for six months cannot be one lock. The
@@ -1372,6 +1443,8 @@ Relative timestamps are resolved to ISO 8601 format with local timezone offset d
 A `template:`/`repeat:` item carries only `template`, `repeat`, `with` and `jobs`. There is no
 `condition:`, `weight:` or `description:` on such an item; any other key is a drop (strict
 contract above), because the parser would ignore it and every bot would run every step.
+
+Any other step may carry a sibling `capture:` key; see "What each job stores".
 
 ### Per-bot template draws
 
