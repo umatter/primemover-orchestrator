@@ -508,6 +508,93 @@ session. It requires a `session` to add to (an error otherwise) and cannot be co
 bare `queues:` list on the same crawler. Each entry is checked exactly like `session` itself
 (unknown keys, missing start time, …).
 
+### What each job stores
+
+After every job the runner stores an archive: page source, screenshot, HAR, cookies and storage.
+Two settings govern it, and they answer different questions:
+
+- `capture` chooses **what** a job stores: nothing, everything, or a subset of `html`,
+  `screenshot`, `har`, `cookies`, `storage`.
+- `capture_profile` chooses **how** it is stored, as `full` or `compact`. The profile decides
+  three things: a PNG (`full`) or JPEG (`compact`) screenshot; session storage always in full
+  (`full`) or as a pointer when unchanged (`compact`); and whether the page source is also written
+  as a separate `page-finalsource` object (`full` only). Under `compact` the page source is stored
+  once, inside the job archive. It is a crawler preference and is written as before:
+
+```yaml
+configuration:
+  preferences:
+    - {name: capture_profile, value: compact}
+```
+
+`capture` can be set at three levels, and the innermost wins (step, then session, then
+`defaults`):
+
+```yaml
+defaults:
+  capture: none                      # every job this spec compiles
+crawlers:
+  - from_design: true
+    name: "bot_{condition}_{replica:02d}"
+    session:
+      capture: [html]                # every job of this session
+      workflow:
+        - visit: https://www.bing.com
+        - type: {selector: "#q", text: "{term}", submit: true}
+          capture: [html, screenshot]    # this job
+        - wait: 30s
+          capture: none
+```
+
+- `defaults.capture` applies in fleet specs and runs specs. `session.capture` applies to the
+  session, and the same key sits on each `additional_sessions` entry.
+- A runs spec does not inherit the fleet spec's `defaults.capture`. The sessions it appends store
+  everything unless the runs spec sets `capture` itself (its own `defaults.capture`, a session or
+  a step).
+- On a shorthand step, `capture` is a sibling key of the job (`visit` and `wait` take a scalar, so
+  there is no dict to put it in). A full job definition (`type: visitjob`, in a `workflow` or in a
+  session's `jobs:`) sets it in `behaviors`, once; beside `behaviors` it is a compile error. A full
+  job that sets no `capture` in its `behaviors` takes the session and `defaults` levels like any
+  other job.
+- On a `template:` or `repeat:` item `capture` is a compile error. Put it on the steps inside.
+  Under `--lax` it is a warning instead, and the jobs get no behaviour from it (an invalid value
+  stays an error).
+- Accepted values: `none`, `all`, one artifact name, or a non-empty list of distinct artifact
+  names. Anything else is a compile error: an empty list, a YAML boolean (`no` and `off` read as
+  `false`; write `none`), a comma-separated string (write a list).
+
+pmspec resolves the levels at compile time and writes the result as a `capture` behaviour on each
+job, names in the order `html, screenshot, har, cookies, storage`. A job for which no level sets
+anything gets no behaviour, so a spec that does not use `capture` compiles to the same lock as
+before.
+
+What the runner does with the value:
+
+- **Always stored, whatever the setting:** the proxy-location entry, the job warnings, the
+  manifest, the captcha record, and a `lambda_select` job's decision payload. That payload includes
+  the page the decision was made on, so `capture: none` on a select job still stores that page
+  once.
+- `none` still writes a small archive (location, manifest, warnings), so every job keeps one
+  archive object.
+- `html` stores the page source in the job archive; the separate `page-finalsource` object is
+  written only when `html` is stored and the profile is `full`.
+- `har` means the HAR where this runner records one for this kind of job. An explicit `har` or
+  `all` beats the `compact` profile, but not a box whose recorder is off or a job type the runner
+  excludes from HAR recording.
+- Everything except the HAR is still read from the browser and only dropped when the archive is
+  written. The saving is storage, not job time, and the dead-browser and challenge-page checks are
+  unaffected.
+- A requested artifact that could not be stored does not change the job's status.
+- A runner without this change ignores `capture` and stores everything, so pmspec and the runner
+  need not be deployed in step. The setting takes effect on a runner built with it.
+- The runner also reads a crawler-level `capture` preference (the same values, names joined by
+  commas), for experiments not built with pmspec. A job's own `capture` behaviour always wins over
+  it. pmspec never writes that preference and does not check one written by hand; see
+  `docs/integration-contract.md` §7.2.1.
+
+`orchestrator debug job` reads the manifest the runner writes and labels each artifact; see
+`docs/integration-contract.md` §7.2.1.
+
 ### Longitudinal studies: fleet lock + runs locks
 
 A study that gives its bots a fresh session every day for six months cannot be one lock. The
@@ -569,7 +656,7 @@ number. (Assignment values, below, keep their CSV types and behave the opposite 
 
 A runs spec may carry `templates`, `data_pools`, `strategy_schemas`, `assign:` (below) and
 `defaults` restricted to session-level keys (`timezone`, `timezone_utc_offset`, `captcha_mode`,
-`typing_mode`, `selection_type`, `active`). It refuses, as **errors** rather than drops:
+`typing_mode`, `selection_type`, `active`, `capture`). It refuses, as **errors** rather than drops:
 
 | construct | why |
 |---|---|
@@ -579,6 +666,10 @@ A runs spec may carry `templates`, `data_pools`, `strategy_schemas`, `assign:` (
 | `updates:` outside `preferences`, or a non-scalar value | only `preferences.<name>` may be updated |
 | a crawler name the base lock does not have | one error per name, judged on the name that would upload |
 | `runs_for:` naming a runs lock, or a file it cannot read | a runs lock is bound to one base; chaining them would make "which fleet was this bot randomized into" unanswerable |
+
+A runs spec does not inherit the fleet spec's `defaults.capture`: the sessions it appends store
+everything unless the runs spec sets `capture` itself, so a study that stores less sets it in every
+runs spec too (see "What each job stores").
 
 **The seed.** `design:` is refused, so `design.seed` has nowhere to live: a runs spec declares
 `seed: N` at its root, or takes `--seed N`, and the flag wins. The base lock's seed is **never**
@@ -1372,6 +1463,8 @@ Relative timestamps are resolved to ISO 8601 format with local timezone offset d
 A `template:`/`repeat:` item carries only `template`, `repeat`, `with` and `jobs`. There is no
 `condition:`, `weight:` or `description:` on such an item; any other key is a drop (strict
 contract above), because the parser would ignore it and every bot would run every step.
+
+Any other step may carry a sibling `capture:` key; see "What each job stores".
 
 ### Per-bot template draws
 

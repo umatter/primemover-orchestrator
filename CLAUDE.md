@@ -487,6 +487,12 @@ finalsource/<ts>-page-finalsource-<jobtype>-<task>-<jobId>   rendered HTML
 The API's `reports` table holds one pointer row per object
 (`mimetype = primemover/s3`, `filecontent` NULL) — the bytes are in MinIO.
 
+**What a job stores.** The `capture` job behaviour (pmspec: `defaults`, `session` or a step) chooses
+which artifacts a job stores: `none`, `all`, or a subset of `html`, `screenshot`, `har`, `cookies`,
+`storage`; `capture_profile` still chooses how. A `lambda_select` job's decision payload holds the
+page it decided on, so it is stored whatever the setting. A runner without the change stores
+everything. See `docs/pmspec.md` ("What each job stores") and `docs/integration-contract.md` §7.2.1.
+
 **Reading it.** `LogAggregator` reads MinIO through
 `orchestrator/logs/jobdata_s3.py` when `JOBDATA_S3_ACCESS_KEY` /
 `JOBDATA_S3_SECRET_KEY` are set, and falls back to `PM_RUNNER_HAR_PATH`

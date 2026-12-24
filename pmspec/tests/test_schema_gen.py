@@ -98,6 +98,7 @@ class TestKeySetsProduceTheContract:
             "repeat",
             "with",
             "jobs",
+            "capture",
         }
         assert props == expected
         assert self.SCHEMA["definitions"]["workflowItem"]["additionalProperties"] is False

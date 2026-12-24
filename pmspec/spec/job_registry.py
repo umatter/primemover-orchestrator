@@ -7,6 +7,8 @@ Maps YAML shorthand to API job types with required/optional behaviors.
 from dataclasses import dataclass, field
 from typing import Any
 
+from .capture import ARTIFACTS, BEHAVIOR
+
 
 @dataclass
 class BehaviorSchema:
@@ -29,6 +31,14 @@ class JobTypeSchema:
     description: str = ""
 
 
+CAPTURE_BEHAVIOR = BEHAVIOR
+CAPTURE_DESCRIPTION = (
+    "Which artifacts this job stores: none, all, or a list of "
+    f"{', '.join(ARTIFACTS)} (pmspec: a sibling `capture:` key of the step; on the wire: "
+    "names joined by commas). Overrides the session and experiment defaults."
+)
+
+
 class JobRegistry:
     """
     Registry of all available job types.
@@ -44,7 +54,15 @@ class JobRegistry:
 
     @classmethod
     def register(cls, schema: JobTypeSchema) -> None:
-        """Register a job type."""
+        """Register a job type (every type also gets the common `capture` behaviour)."""
+        if not any(b.name == CAPTURE_BEHAVIOR for b in schema.behaviors):
+            schema.behaviors.append(
+                BehaviorSchema(
+                    name=CAPTURE_BEHAVIOR,
+                    required=False,
+                    description=CAPTURE_DESCRIPTION,
+                )
+            )
         cls._job_types[schema.yaml_name] = schema
         cls._api_type_map[schema.yaml_name] = schema.api_type
 

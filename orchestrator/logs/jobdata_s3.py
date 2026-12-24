@@ -34,6 +34,7 @@ import json
 import logging
 import re
 import zipfile
+import zlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -41,6 +42,103 @@ if TYPE_CHECKING:  # pragma: no cover - import only for type checking
     pass
 
 logger = logging.getLogger(__name__)
+
+CAPTURE_ARTIFACTS: tuple[str, ...] = ("html", "screenshot", "har", "cookies", "storage")
+
+_CAPTURE_ENTRY = re.compile(r"_capture_\d+\.json$")
+
+
+@dataclass(frozen=True)
+class CaptureManifest:
+    """What an experiment asked a job to store, and what the runner actually stored.
+
+    Written by the runner into the job's ZIP only when the capture setting is in force.
+    A job without one is a job where the setting was not used: readers claim nothing.
+    """
+
+    requested: tuple[str, ...]
+    unavailable: tuple[str, ...]
+    stored: tuple[str, ...]
+    source: str
+    profile: str
+
+    def label(self, artifact: str) -> str:
+        if artifact in self.stored:
+            return "stored"
+        if artifact not in self.requested:
+            return "not requested"
+        if artifact in self.unavailable:
+            return "not recorded by this runner for this job"
+        return "requested, missing"
+
+    def labels(self) -> dict[str, str]:
+        names = list(CAPTURE_ARTIFACTS)
+        for name in (*self.requested, *self.unavailable, *self.stored):
+            if name not in names:
+                names.append(name)
+        return {name: self.label(name) for name in names}
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "requested": list(self.requested),
+            "unavailable": list(self.unavailable),
+            "stored": list(self.stored),
+            "source": self.source,
+            "profile": self.profile,
+            "labels": self.labels(),
+        }
+
+
+def parse_capture_manifest(raw: bytes | str) -> CaptureManifest | None:
+    """Parse a manifest; None (one WARNING, never an exception) when unreadable.
+
+    An unreadable manifest reads like an absent one -- never as "nothing was requested".
+    """
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        logger.warning("capture manifest is not valid JSON; ignored")
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("requested"), list):
+        logger.warning("capture manifest is not an object with a 'requested' list; ignored")
+        return None
+
+    def names(key: str) -> tuple[str, ...]:
+        value = data.get(key)
+        if not isinstance(value, list):
+            return ()
+        return tuple(item for item in value if isinstance(item, str))
+
+    def text(key: str) -> str:
+        value = data.get(key)
+        return value if isinstance(value, str) else "unknown"
+
+    return CaptureManifest(
+        requested=names("requested"),
+        unavailable=names("unavailable"),
+        stored=names("stored"),
+        source=text("source"),
+        profile=text("profile"),
+    )
+
+
+def read_capture_manifest(archive: bytes) -> CaptureManifest | None:
+    """The manifest of a static-jobdata ZIP, or None (no manifest is the normal case).
+
+    A ZIP or a member that cannot be read is None and one WARNING, like an unreadable
+    manifest: a broken deflate stream raises ``zlib.error``, a member flagged encrypted
+    ``RuntimeError``, an unsupported compression method ``NotImplementedError``.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+            for name in zf.namelist():
+                if _CAPTURE_ENTRY.search(name):
+                    return parse_capture_manifest(zf.read(name))
+    except zipfile.BadZipFile:
+        logger.warning("job data is not a zip; no capture manifest read")
+    except (zlib.error, RuntimeError, NotImplementedError, EOFError, OSError) as exc:
+        logger.warning("capture manifest could not be read from the job data (%s); ignored", exc)
+    return None
 
 
 @dataclass(frozen=True)

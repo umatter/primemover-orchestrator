@@ -328,13 +328,14 @@ class TraceBuilder:
             )
             response.raise_for_status()
             data = response.json()
-            self._token = data.get("access_token")
+            token: str | None = data.get("access_token")
+            self._token = token
 
             # Set expiry time (use expires_in from response if available, else default)
             expires_in = data.get("expires_in", self._token_validity_minutes * 60)
             self._token_expiry = datetime.now(timezone.utc) + timedelta(seconds=expires_in - 60)
 
-            return self._token
+            return token
         except Exception as e:
             logger.debug(f"API authentication failed: {e}")
             self._clear_token()

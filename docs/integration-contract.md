@@ -761,6 +761,88 @@ Lambda responses are stored in ZIP files within the HAR directory:
 **Expected JSON fields:** see §7.3 - the HAR/ZIP copy is the same payload the
 runner received from the invocation.
 
+### 7.2.1 Job capture: what each job stores
+
+Normative for the API, the runner and the readers. Design:
+`docs/superpowers/specs/2026-12-21-job-capture-setting-design.md`.
+
+**The setting.** A job behaviour named `capture`, value a string: `none`, `all`, or artifact names
+joined by commas in lower case (`html,screenshot`). Names: `html`, `screenshot`, `har`, `cookies`,
+`storage` (local and session storage together). The runner reads it case-insensitively and ignores
+surrounding whitespace. The upload path validates a behaviour by shape only (`name`,
+`description`, `active`, `value`; `ExperimentUploadRequest`, checked 2026-12-22), with no list of
+allowed names per job type, so `capture` needs no API change there. No other API path was checked.
+A crawler may carry the same string as an active `capture` configuration
+preference. `capture` chooses what a job stores; the `capture_profile` preference (`full` or
+`compact`) chooses how: PNG or JPEG screenshot, session storage in full or as a pointer, and
+whether the page source is also written as a separate `page-finalsource` object (`full` only; the
+`html` artifact writes that object only when the profile is `full`).
+
+**Resolution in the runner.** For each job the first of these that is present decides:
+
+1. the job's `capture` behaviour;
+2. the crawler's active `capture` preference;
+3. the crawler's `capture_profile`: `full` is all artifacts, `compact` is all but `har`.
+
+A value that is present but unreadable (empty, or an unknown name anywhere in the list) behaves as
+if no level had set anything: the profile default, no manifest, one WARN log line. It does not
+fall through to the next level and it does not mean `all`. The runner never stores less than was
+asked.
+
+A `capture` behaviour row that is present with a null value (which is how the API delivers an
+empty string) is unreadable in the same way, and does not fall through. An inactive `capture`
+behaviour row is treated as absent, the same as an inactive `capture` preference.
+
+An explicit `har` (or `all`) beats the `compact` profile, but a HAR is recorded only where this
+runner can record one for this job: the recorder is on, `har.recording.enabled` is true and the job
+type is not in `har.recording.excludeJobTypes`.
+
+**Always stored, whatever the setting:** `_proxy_location_`, `_job_warnings_`, the manifest, the
+`static-captcha` object, any other job-type-specific writer (`SelectionWriter`), and a lambda job's
+`lambda-jobdata` object. The last holds the page the decision was made on, so a `lambda_select` job
+with `capture: none` still stores that page once.
+`none` still writes a `static-jobdata` archive (location, manifest, warnings): every job keeps one
+archive object and one `reports` row. Everything except the HAR is still read from the browser and
+dropped at write time, so the dead-browser and challenge-page checks are unchanged. A requested
+artifact that could not be stored does not change the job's status.
+
+**The manifest.** When the selection came from level 1 or 2, the archive gains one entry,
+`<datePrefix>_capture_<jobId>.json`. No manifest is written at level 3, so a job with no setting
+has the archive it always had.
+
+| key | meaning |
+|---|---|
+| `requested` | the resolved selection, in the order `html, screenshot, har, cookies, storage`; `[]` for `none` |
+| `unavailable` | requested artifacts this runner does not record for this job (today only `har`) |
+| `stored` | requested artifacts actually written; `storage` counts if either storage entry or a pointer was written |
+| `source` | `job` or `crawler` |
+| `profile` | `full` or `compact` |
+
+```json
+{"requested": ["html", "screenshot", "har"], "unavailable": ["har"], "stored": ["html"],
+ "source": "job", "profile": "compact"}
+```
+
+**Reader labels.** Identical in every reader:
+
+| manifest | artifact | label |
+|---|---|---|
+| absent | any | read as before: report what is found, claim nothing about the rest |
+| present | not in `requested` | `not requested` |
+| present | in `unavailable` | `not recorded by this runner for this job` |
+| present | in `requested`, not in `unavailable`, not in `stored` | `requested, missing` |
+| present | in `stored` | `stored` |
+
+Where an artifact matches more than one row, `stored` wins, then `not requested`, then
+`not recorded by this runner for this job`, then `requested, missing`.
+
+`orchestrator debug job` prints these labels when a manifest is present. A job without a manifest
+is read exactly as before. An unreachable store is still missing evidence, not evidence that
+nothing was requested.
+
+A runner built without this change ignores the behaviour and the preference and stores everything.
+The setting takes effect on a runner built with it, so the components need not be deployed in step.
+
 ### 7.3 Decision-Function Response Contract
 
 **Status:** Critical - **normative**. This is what `bot-decision-yt` returns,
